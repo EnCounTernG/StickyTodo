@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from .models import WeeklyEntry
-from .persistence import atomic_write_json
+from .persistence import atomic_write_bytes, atomic_write_json
 
 
 def monday_for(value: date) -> date:
@@ -60,6 +60,11 @@ class WeeklyStore:
         return entries
 
     def _save(self, entries: list[WeeklyEntry]) -> None:
+        if self.load_errors and self.path.exists():
+            atomic_write_bytes(
+                self.path.with_suffix(".invalid.bak"),
+                self.path.read_bytes(),
+            )
         atomic_write_json(self.path, [entry.to_dict() for entry in entries])
 
     def all(self) -> list[WeeklyEntry]:

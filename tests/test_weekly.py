@@ -91,6 +91,17 @@ class WeeklyStoreTests(unittest.TestCase):
         self.assertEqual(self.store.path.read_bytes(), before)
         self.assertEqual(len(self.store.load_errors), 1)
 
+    def test_write_after_invalid_data_preserves_original_backup(self):
+        self.store.path.parent.mkdir(parents=True)
+        original = b'[{"id": "broken"}]'
+        self.store.path.write_bytes(original)
+
+        self.store.add("Alpha", "Recovered entry", date(2026, 8, 4))
+
+        backup = self.store.path.with_suffix(".invalid.bak")
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(len(self.store.all()), 1)
+
     def test_add_rejects_empty_project_and_content(self):
         with self.assertRaises(ValueError):
             self.store.add("", "Done", date(2026, 8, 4))

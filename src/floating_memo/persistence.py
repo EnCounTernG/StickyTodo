@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 
-def _atomic_write_bytes(path: Path, payload: bytes) -> None:
+def atomic_write_bytes(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp_name = tempfile.mkstemp(
         prefix=f".{path.stem}-", suffix=".tmp", dir=path.parent
@@ -25,7 +25,7 @@ def _atomic_write_bytes(path: Path, payload: bytes) -> None:
 
 def atomic_write_json(path: Path, value: object) -> None:
     payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8")
-    _atomic_write_bytes(path, payload)
+    atomic_write_bytes(path, payload)
 
 
 def snapshot_files(paths: Iterable[Path]) -> dict[Path, bytes | None]:
@@ -37,4 +37,4 @@ def restore_files(snapshot: Mapping[Path, bytes | None]) -> None:
         if payload is None:
             path.unlink(missing_ok=True)
         else:
-            _atomic_write_bytes(path, payload)
+            atomic_write_bytes(path, payload)
