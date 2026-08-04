@@ -1,8 +1,9 @@
 import unittest
 import sys
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QStyle
 import floating_memo.app as app_module
@@ -175,6 +176,73 @@ class AppTests(unittest.TestCase):
 
         self.assertEqual(keyboard.removed, ["handle-ctrl+a"])
         self.assertEqual([item[0] for item in keyboard.added], ["ctrl+a", "ctrl+b"])
+
+    def test_hotkey_registry_failure_keeps_old_handles(self):
+        class FakeKeyboard:
+            def __init__(self):
+                self.added = []
+                self.removed = []
+
+            def add_hotkey(self, shortcut, callback):
+                if shortcut == "ctrl+bad":
+                    raise ValueError("conflict")
+                handle = f"handle-{shortcut}-{len(self.added)}"
+                self.added.append(handle)
+                return handle
+
+            def remove_hotkey(self, handle):
+                self.removed.append(handle)
+
+        keyboard = FakeKeyboard()
+        registry = HotkeyRegistry(keyboard)
+        registry.replace({"ctrl+a": lambda: None})
+        old_handles = list(registry.handles)
+
+        with self.assertRaisesRegex(RuntimeError, "新增周报内容"):
+            registry.replace(
+                {"ctrl+b": lambda: None, "ctrl+bad": lambda: None},
+                {"ctrl+b": "备忘管理", "ctrl+bad": "新增周报内容"},
+            )
+
+        self.assertEqual(registry.handles, old_handles)
+        self.assertNotIn(old_handles[0], keyboard.removed)
+
+    def test_command_bridge_exposes_weekly_add_signal(self):
+        self.assertTrue(hasattr(app_module.CommandBridge, "weekly_add"))
+
+    def test_add_weekly_closes_dialog_without_quitting_or_refreshing_overlay(self):
+        application = MemoApplication.__new__(MemoApplication)
+        application.weekly_store = SimpleNamespace(
+            add=lambda *args: setattr(application, "added", args)
+        )
+        application.project_service = SimpleNamespace(
+            projects=lambda: ["Alpha"],
+            add_project=lambda project: setattr(application, "project_added", project),
+        )
+        application.qt = SimpleNamespace(
+            quit=lambda: setattr(application, "quit_called", True)
+        )
+        application.quit_called = False
+        application.refresh = Mock()
+
+        class FakeDialog:
+            def __init__(self, projects):
+                self.projects = projects
+
+            def exec(self):
+                return 1
+
+            def values(self):
+                return "Alpha", "Done", date(2026, 8, 3)
+
+        application._exec_foreground = lambda dialog: dialog.exec()
+        with patch("floating_memo.app.WeeklyAddDialog", FakeDialog):
+            application.add_weekly()
+
+        self.assertEqual(application.added, ("Alpha", "Done", date(2026, 8, 3)))
+        self.assertEqual(application.project_added, "Alpha")
+        self.assertFalse(application.quit_called)
+        application.refresh.assert_not_called()
 
     def test_refresh_gate_redraws_only_when_data_changes(self):
         revision = ["initial"]

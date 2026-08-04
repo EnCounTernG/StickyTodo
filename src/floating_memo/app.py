@@ -5,8 +5,12 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget
+from .hotkeys import DEFAULT_HOTKEYS, HOTKEY_LABELS, validate_hotkeys
+from .projects import ProjectService
 from .store import MemoStore
 from .ui import AddDialog, HotkeyDialog, ManageDialog, ProjectDialog, SettingsDialog, THEMES
+from .weekly import WeeklyStore
+from .weekly_ui import WeeklyAddDialog, WeeklyManagerDialog
 from .windows import apply_click_through, set_startup
 
 PRODUCT_NAME = "StickyTodo"
@@ -14,6 +18,7 @@ PRODUCT_NAME = "StickyTodo"
 class CommandBridge(QObject):
     """Moves global-hotkey callbacks from keyboard's worker thread to Qt's UI thread."""
     add = Signal()
+    weekly_add = Signal()
     manage = Signal()
     toggle = Signal()
     move = Signal(int, int)
@@ -47,13 +52,26 @@ class HotkeyRegistry:
         self.keyboard = keyboard_module
         self.handles = []
 
-    def replace(self, shortcuts):
-        for handle in self.handles:
+    def replace(self, shortcuts, labels=None):
+        labels = labels or {}
+        new_handles = []
+        try:
+            for shortcut, callback in shortcuts.items():
+                if shortcut:
+                    new_handles.append(
+                        self.keyboard.add_hotkey(shortcut, callback)
+                    )
+        except Exception as error:
+            for handle in new_handles:
+                self.keyboard.remove_hotkey(handle)
+            action = labels.get(shortcut, shortcut)
+            raise RuntimeError(
+                f"无法注册 {action}（{shortcut}）：{error}"
+            ) from error
+        old_handles = self.handles
+        self.handles = new_handles
+        for handle in old_handles:
             self.keyboard.remove_hotkey(handle)
-        self.handles = [
-            self.keyboard.add_hotkey(shortcut, callback)
-            for shortcut, callback in shortcuts.items()
-        ]
 
 
 def standard_tray_icon(style):
@@ -315,7 +333,12 @@ class MemoApplication:
             }
             QDialogButtonBox QPushButton { min-width: 92px; }
         """)
-        self.root=root; self.store=MemoStore(root); self.config=self.store.load_config(); self.overlay=Overlay(self.store,self.config)
+        self.root = root
+        self.store = MemoStore(root)
+        self.weekly_store = WeeklyStore(root)
+        self.project_service = ProjectService(self.store, self.weekly_store)
+        self.config = self.store.load_config()
+        self.overlay = Overlay(self.store, self.config)
         self.refresh_gate = RefreshGate(
             lambda: (
                 (self.store.memos_path.stat().st_mtime_ns, self.store.memos_path.stat().st_size)
@@ -325,10 +348,27 @@ class MemoApplication:
             self.overlay.reload,
         )
         self.commands = CommandBridge()
-        self.commands.add.connect(self.add); self.commands.manage.connect(self.manage); self.commands.toggle.connect(self.toggle); self.commands.move.connect(self.move); self.commands.opacity.connect(self.set_opacity)
-        self.tray=QSystemTrayIcon(standard_tray_icon(self.qt.style())); self.menu=QMenu()
-        for text, fn in [("添加条目",self.add), ("项目管理",self.projects), ("管理条目",self.manage), ("外观设置",self.settings), ("快捷键管理",self.hotkeys), ("显示/隐藏",self.toggle)]:
-            action=QAction(text,self.menu); action.triggered.connect(fn); self.menu.addAction(action)
+        self.commands.add.connect(self.add)
+        self.commands.weekly_add.connect(self.report_errors(self.add_weekly))
+        self.commands.manage.connect(self.manage)
+        self.commands.toggle.connect(self.toggle)
+        self.commands.move.connect(self.move)
+        self.commands.opacity.connect(self.set_opacity)
+        self.tray = QSystemTrayIcon(standard_tray_icon(self.qt.style()))
+        self.menu = QMenu()
+        for text, fn in [
+            ("添加条目", self.add),
+            ("新增周报内容", self.add_weekly),
+            ("项目管理", self.projects),
+            ("管理条目", self.manage),
+            ("周报管理", self.manage_weekly),
+            ("外观设置", self.settings),
+            ("快捷键管理", self.hotkeys),
+            ("显示/隐藏", self.toggle),
+        ]:
+            action = QAction(text, self.menu)
+            action.triggered.connect(self.report_errors(fn))
+            self.menu.addAction(action)
         self.startup_action=QAction("开机自启",self.menu); self.startup_action.setCheckable(True); self.startup_action.setChecked(self.config.startup); self.startup_action.triggered.connect(self.toggle_startup); self.menu.addAction(self.startup_action)
         action=QAction("退出",self.menu); action.triggered.connect(self.quit); self.menu.addAction(action)
         self.tray.setContextMenu(self.menu); self.tray.show(); self.timer=QTimer(); self.timer.timeout.connect(self.refresh_if_changed); self.timer.start(1500)
@@ -341,12 +381,27 @@ class MemoApplication:
     def refresh_if_changed(self): self.refresh_gate.poll()
     def move(self,x,y): self.config.x+=x; self.config.y+=y; self.overlay.move(self.config.x,self.config.y); self.store.save_config(self.config)
     def add(self):
-        dialog=AddDialog(self.store.projects())
-        if dialog.exec():
+        dialog=AddDialog(self.project_service.projects())
+        if self._exec_foreground(dialog):
             project, text = dialog.project.currentText(), dialog.text.text()
-            if project.strip() and text.strip(): self.store.add_project(project); self.store.add(project,text,dialog.priority.currentData()); self.refresh()
+            if project.strip() and text.strip(): self.project_service.add_project(project); self.store.add(project,text,dialog.priority.currentData()); self.refresh()
     def manage(self): ManageDialog(self.store,self.refresh).exec()
-    def projects(self): ProjectDialog(self.store,self.refresh).exec()
+    def projects(self): ProjectDialog(self.project_service,self.refresh).exec()
+    def _exec_foreground(self, dialog):
+        QTimer.singleShot(0, dialog.raise_)
+        QTimer.singleShot(0, dialog.activateWindow)
+        return dialog.exec()
+    def add_weekly(self):
+        dialog = WeeklyAddDialog(self.project_service.projects())
+        if self._exec_foreground(dialog):
+            project, text, week = dialog.values()
+            self.project_service.add_project(project)
+            self.weekly_store.add(project, text, week)
+    def manage_weekly(self):
+        dialog = WeeklyManagerDialog(
+            self.weekly_store, self.project_service.projects
+        )
+        self._exec_foreground(dialog)
     def toggle(self): self.overlay.setVisible(not self.overlay.isVisible())
     def settings(self):
         snapshot = replace(self.config)
@@ -376,17 +431,60 @@ class MemoApplication:
         self.refresh()
     def set_opacity(self, delta):
         self.config.opacity=max(0.2,min(1.0,round(self.config.opacity+delta,2))); self.overlay.setWindowOpacity(self.config.opacity); self.store.save_config(self.config)
-    def register_hotkeys(self):
-        import keyboard
+    def register_hotkeys(self, overrides=None):
         if not hasattr(self, "hotkey_registry"):
+            import keyboard
             self.hotkey_registry = HotkeyRegistry(keyboard)
-        keys = dict(HotkeyDialog.DEFAULTS)
-        keys.update(self.config.hotkeys or {})
-        actions={"add":self.commands.add.emit,"manage":self.commands.manage.emit,"toggle":self.commands.toggle.emit,"up":lambda:self.commands.move.emit(0,-16),"down":lambda:self.commands.move.emit(0,16),"left":lambda:self.commands.move.emit(-16,0),"right":lambda:self.commands.move.emit(16,0),"opacity_up":lambda:self.commands.opacity.emit(.05),"opacity_down":lambda:self.commands.opacity.emit(-.05)}
-        self.hotkey_registry.replace({keys[name]: callback for name, callback in actions.items()})
+        configured = overrides if overrides is not None else (self.config.hotkeys or {})
+        keys = {**DEFAULT_HOTKEYS, **configured}
+        actions = {
+            "add": self.commands.add.emit,
+            "weekly_add": self.commands.weekly_add.emit,
+            "manage": self.commands.manage.emit,
+            "toggle": self.commands.toggle.emit,
+            "up": lambda: self.commands.move.emit(0, -16),
+            "down": lambda: self.commands.move.emit(0, 16),
+            "left": lambda: self.commands.move.emit(-16, 0),
+            "right": lambda: self.commands.move.emit(16, 0),
+            "opacity_up": lambda: self.commands.opacity.emit(.05),
+            "opacity_down": lambda: self.commands.opacity.emit(-.05),
+        }
+        shortcuts = {
+            keys[name]: callback
+            for name, callback in actions.items()
+            if keys[name]
+        }
+        labels = {
+            keys[name]: HOTKEY_LABELS[name]
+            for name in actions
+            if keys[name]
+        }
+        self.hotkey_registry.replace(shortcuts, labels)
     def hotkeys(self):
-        dialog=HotkeyDialog(self.config.hotkeys or {})
-        if dialog.exec(): self.config.hotkeys=dialog.values(); self.store.save_config(self.config); self.register_hotkeys()
+        previous = dict(self.config.hotkeys or {})
+        dialog = HotkeyDialog(previous)
+        if not self._exec_foreground(dialog):
+            return
+        values = dialog.values()
+        errors = validate_hotkeys(values)
+        if errors:
+            raise ValueError("快捷键设置存在冲突")
+        self.register_hotkeys(values)
+        try:
+            self.config.hotkeys = values
+            self.store.save_config(self.config)
+        except Exception:
+            self.config.hotkeys = previous
+            self.register_hotkeys(previous)
+            raise
+    def report_errors(self, operation):
+        def wrapped(*_args):
+            try:
+                return operation()
+            except Exception as error:
+                self.tray.showMessage(PRODUCT_NAME, str(error))
+                return None
+        return wrapped
     def toggle_startup(self, checked=False): self.config.startup=checked; set_startup(checked,Path(sys.argv[0])); self.store.save_config(self.config); self.startup_action.setChecked(checked)
     def quit(self): self.qt.quit()
     def run(self): return self.qt.exec()
