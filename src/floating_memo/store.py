@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
 from .models import AppConfig, Memo
+from .persistence import atomic_write_json
 
 
 class MemoStore:
@@ -25,17 +24,7 @@ class MemoStore:
 
     @staticmethod
     def _atomic_write(path: Path, value: object) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temp_name = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tmp", dir=path.parent)
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as output:
-                json.dump(value, output, ensure_ascii=False, indent=2)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temp_name, path)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
+        atomic_write_json(path, value)
 
     def _load_memos(self) -> list[Memo]:
         if not self.memos_path.exists():
