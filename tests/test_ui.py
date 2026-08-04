@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from floating_memo.store import MemoStore
-from floating_memo.ui import ManageDialog, SettingsDialog
+from floating_memo.ui import HotkeyDialog, ManageDialog, SettingsDialog
 from floating_memo.app import MemoRow, Overlay
 
 
@@ -32,6 +32,16 @@ class ManageDialogTests(unittest.TestCase):
             self.assertEqual(store.get(memo.id).text, "修改后的内容")
             self.assertEqual(store.get(memo.id).priority, "high")
             dialog.close()
+
+    def test_hotkey_dialog_blocks_duplicate_shortcuts(self):
+        dialog = HotkeyDialog({"add": "ctrl+x", "manage": "ctrl+x"})
+
+        dialog.accept()
+
+        self.assertEqual(dialog.result(), 0)
+        self.assertFalse(dialog.errors["add"].isHidden())
+        self.assertFalse(dialog.errors["manage"].isHidden())
+        dialog.close()
 
     def test_manage_rows_reserve_height_for_body_and_wrapping(self):
         with tempfile.TemporaryDirectory() as temp:

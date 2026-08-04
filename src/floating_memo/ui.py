@@ -1,4 +1,10 @@
 from PySide6.QtCore import Qt, Signal
+from .hotkeys import (
+    DEFAULT_HOTKEYS,
+    HOTKEY_LABELS,
+    HotkeyCaptureButton,
+    validate_hotkeys,
+)
 from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
@@ -377,13 +383,54 @@ class SettingsDialog(QDialog):
         self._emit_preview()
 
 class HotkeyDialog(QDialog):
-    DEFAULTS={"add":"ctrl+alt+n","manage":"ctrl+alt+m","toggle":"ctrl+alt+h","up":"ctrl+up","down":"ctrl+down","left":"ctrl+left","right":"ctrl+right","opacity_up":"ctrl+alt+page up","opacity_down":"ctrl+alt+page down"}
+    DEFAULTS = DEFAULT_HOTKEYS
+
     def __init__(self, hotkeys, parent=None):
-        super().__init__(parent); self.setWindowTitle("快捷键管理"); self.setWindowFlag(Qt.WindowStaysOnTopHint, True); self.setMinimumWidth(520); layout=QFormLayout(self)
-        heading=QLabel("快捷键管理"); heading.setObjectName("dialogTitle"); layout.addRow(heading)
-        subtitle=QLabel("使用 keyboard 支持的组合格式；保存后立即重新注册。"); subtitle.setObjectName("mutedText"); layout.addRow(subtitle)
-        self.inputs={}
-        for key, default in self.DEFAULTS.items():
-            field=QLineEdit(hotkeys.get(key,default)); self.inputs[key]=field; layout.addRow(key,field)
-        buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel); buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addRow(buttons)
-    def values(self): return {key: field.text().strip() for key,field in self.inputs.items()}
+        super().__init__(parent)
+        self.setWindowTitle("快捷键管理")
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setMinimumWidth(560)
+        layout = QFormLayout(self)
+
+        heading = QLabel("快捷键管理")
+        heading.setObjectName("dialogTitle")
+        layout.addRow(heading)
+        subtitle = QLabel("点击录入后直接按组合键；Esc 取消，Delete/Backspace 清空。")
+        subtitle.setObjectName("mutedText")
+        layout.addRow(subtitle)
+
+        self.inputs = {}
+        self.errors = {}
+        values = {**DEFAULT_HOTKEYS, **hotkeys}
+        for name in DEFAULT_HOTKEYS:
+            field = HotkeyCaptureButton(values[name])
+            error = QLabel()
+            error.setStyleSheet("color:#DC2626")
+            error.hide()
+            container = QWidget()
+            cell = QVBoxLayout(container)
+            cell.setContentsMargins(0, 0, 0, 0)
+            cell.setSpacing(3)
+            cell.addWidget(field)
+            cell.addWidget(error)
+            self.inputs[name] = field
+            self.errors[name] = error
+            layout.addRow(HOTKEY_LABELS[name], container)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Save | QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def values(self):
+        return {name: field.shortcut() for name, field in self.inputs.items()}
+
+    def accept(self):
+        errors = validate_hotkeys(self.values())
+        for name, label in self.errors.items():
+            label.setText(errors.get(name, ""))
+            label.setVisible(name in errors)
+        if not errors:
+            super().accept()
