@@ -127,3 +127,43 @@ class WeeklyUiTests(unittest.TestCase):
             self.assertFalse(dialog.data_error.isHidden())
             self.assertTrue(dialog.data_error.text())
             dialog.close()
+
+    def test_missing_project_falls_back_to_uncategorized_when_editing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = WeeklyStore(Path(temp))
+            entry = store.add("Gone", "Original", date(2026, 8, 4))
+            dialog = WeeklyManagerDialog(
+                store,
+                lambda: ["Other", "未分类"],
+                today=date(2026, 8, 4),
+            )
+
+            dialog.select_entry(entry.id)
+
+            self.assertEqual(dialog.editor_project.currentText(), "未分类")
+            dialog.editor_text.setPlainText("Edited")
+            dialog._save()
+            self.assertEqual(store.get(entry.id).project, "未分类")
+            dialog.close()
+
+    def test_save_failure_is_reported_inside_manager_dialog(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = WeeklyStore(Path(temp))
+            entry = store.add("Alpha", "Original", date(2026, 8, 4))
+            dialog = WeeklyManagerDialog(
+                store,
+                lambda: ["Alpha", "未分类"],
+                today=date(2026, 8, 4),
+            )
+            dialog.select_entry(entry.id)
+            dialog.editor_text.setPlainText("Edited")
+
+            with patch.object(store, "update", side_effect=OSError("disk full")), patch(
+                "floating_memo.weekly_ui.QMessageBox.critical"
+            ) as critical:
+                dialog._save()
+
+            critical.assert_called_once()
+            self.assertIn("disk full", critical.call_args.args[2])
+            self.assertEqual(store.get(entry.id).text, "Original")
+            dialog.close()

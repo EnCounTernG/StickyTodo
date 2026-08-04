@@ -21,6 +21,22 @@ DEFAULT_HOTKEYS = {
     "weekly_add": "ctrl+alt+w",
 }
 
+
+def merge_hotkeys(configured: Mapping[str, str] | None) -> dict[str, str]:
+    configured = {
+        name: normalize_shortcut(value)
+        for name, value in (configured or {}).items()
+    }
+    merged = {**DEFAULT_HOTKEYS, **configured}
+    weekly_default = DEFAULT_HOTKEYS["weekly_add"]
+    if "weekly_add" not in configured and any(
+        value == weekly_default
+        for name, value in configured.items()
+        if name != "weekly_add" and value
+    ):
+        merged["weekly_add"] = ""
+    return merged
+
 HOTKEY_LABELS = {
     "add": "新增备忘",
     "manage": "备忘管理",
@@ -41,6 +57,14 @@ KEY_ALIASES = {
     "esc": "escape",
     "del": "delete",
 }
+
+
+def normalize_shortcut(shortcut: str) -> str:
+    return "+".join(
+        part.strip().casefold()
+        for part in shortcut.split("+")
+        if part.strip()
+    )
 
 
 def shortcut_from_event(event) -> str | None:
@@ -78,7 +102,7 @@ def display_shortcut(shortcut: str) -> str:
 
 
 def validate_hotkeys(values: Mapping[str, str]) -> dict[str, str]:
-    normalized = {name: value.strip().casefold() for name, value in values.items()}
+    normalized = {name: normalize_shortcut(value) for name, value in values.items()}
     counts = Counter(value for value in normalized.values() if value)
     errors = {}
     for name, value in normalized.items():
@@ -98,7 +122,7 @@ class HotkeyCaptureButton(QPushButton):
 
     def __init__(self, shortcut: str = "", parent=None):
         super().__init__(parent)
-        self._shortcut = shortcut.strip().casefold()
+        self._shortcut = normalize_shortcut(shortcut)
         self._before_capture = self._shortcut
         self._capturing = False
         self.clicked.connect(self.start_capture)
@@ -108,7 +132,7 @@ class HotkeyCaptureButton(QPushButton):
         return self._shortcut
 
     def set_shortcut(self, shortcut: str) -> None:
-        self._shortcut = shortcut.strip().casefold()
+        self._shortcut = normalize_shortcut(shortcut)
         self._refresh_text()
 
     def start_capture(self) -> None:
@@ -117,6 +141,12 @@ class HotkeyCaptureButton(QPushButton):
         self.setText("请按组合键…")
         self.setFocus(Qt.OtherFocusReason)
         self.capture_started.emit()
+
+    def cancel_capture(self) -> None:
+        if self._capturing:
+            self._shortcut = self._before_capture
+            self._capturing = False
+            self._refresh_text()
 
     def keyPressEvent(self, event) -> None:
         if not self._capturing:

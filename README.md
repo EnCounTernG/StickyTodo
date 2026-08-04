@@ -67,7 +67,22 @@
 
 迁移到另一台 Windows 计算机时，退出 StickyTodo 后复制整个程序目录即可。不同版本需要共享内容时，也可以把旧版本的 `data/memos.json`、`data/weekly_reports.json` 和 `config.json` 复制到新版本目录。旧版本没有周报文件时无需处理，新版本会在第一次写入时自动创建。仓库和官方便携包只包含空白数据模板，不包含开发者的个人待办或周报。
 
-程序关闭时，可以直接用 UTF-8 文本编辑器修改 `data/weekly_reports.json`，也可以由 Codex 或 Claude Code 按现有 JSON 记录格式写入。
+程序关闭时，可以直接用 UTF-8 文本编辑器修改 `data/weekly_reports.json`，也可以由 Codex 或 Claude Code 按以下 JSON 数组格式写入：
+
+```json
+[
+  {
+    "id": "唯一 ID",
+    "project": "项目名称",
+    "text": "本周完成的内容",
+    "week_start": "2026-08-03",
+    "created_at": "2026-08-04T10:00:00+08:00",
+    "updated_at": "2026-08-04T10:00:00+08:00"
+  }
+]
+```
+
+`week_start` 使用周一日期。`id` 在文件内必须唯一，时间字段使用 ISO 8601 格式。
 
 ## 供 Codex / Claude Code 写入
 

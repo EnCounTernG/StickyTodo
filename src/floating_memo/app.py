@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget
-from .hotkeys import DEFAULT_HOTKEYS, HOTKEY_LABELS, validate_hotkeys
+from .hotkeys import HOTKEY_LABELS, merge_hotkeys, validate_hotkeys
 from .projects import ProjectService
 from .store import MemoStore
 from .ui import AddDialog, HotkeyDialog, ManageDialog, ProjectDialog, SettingsDialog, THEMES
@@ -72,6 +72,11 @@ class HotkeyRegistry:
         self.handles = new_handles
         for handle in old_handles:
             self.keyboard.remove_hotkey(handle)
+
+    def suspend(self):
+        for handle in self.handles:
+            self.keyboard.remove_hotkey(handle)
+        self.handles = []
 
 
 def standard_tray_icon(style):
@@ -378,8 +383,12 @@ class MemoApplication:
     def refresh(self):
         self.overlay.reload()
         self.refresh_gate.sync()
+    def _save_config(self):
+        latest = self.store.load_config()
+        self.config.projects = list(latest.projects or [])
+        self.store.save_config(self.config)
     def refresh_if_changed(self): self.refresh_gate.poll()
-    def move(self,x,y): self.config.x+=x; self.config.y+=y; self.overlay.move(self.config.x,self.config.y); self.store.save_config(self.config)
+    def move(self,x,y): self.config.x+=x; self.config.y+=y; self.overlay.move(self.config.x,self.config.y); self._save_config()
     def add(self):
         dialog=AddDialog(self.project_service.projects())
         if self._exec_foreground(dialog):
@@ -409,7 +418,7 @@ class MemoApplication:
         dialog.preview_changed.connect(self._apply_appearance_values)
         if dialog.exec():
             self._apply_appearance_values(dialog.values())
-            self.store.save_config(self.config)
+            self._save_config()
         else:
             copy_config_values(self.config, snapshot)
             self.refresh()
@@ -430,13 +439,17 @@ class MemoApplication:
         self.config.normalize_appearance()
         self.refresh()
     def set_opacity(self, delta):
-        self.config.opacity=max(0.2,min(1.0,round(self.config.opacity+delta,2))); self.overlay.setWindowOpacity(self.config.opacity); self.store.save_config(self.config)
+        self.config.opacity=max(0.2,min(1.0,round(self.config.opacity+delta,2))); self.overlay.setWindowOpacity(self.config.opacity); self._save_config()
     def register_hotkeys(self, overrides=None):
         if not hasattr(self, "hotkey_registry"):
             import keyboard
             self.hotkey_registry = HotkeyRegistry(keyboard)
         configured = overrides if overrides is not None else (self.config.hotkeys or {})
-        keys = {**DEFAULT_HOTKEYS, **configured}
+        keys = merge_hotkeys(configured)
+        errors = validate_hotkeys(keys)
+        if errors:
+            names = "、".join(HOTKEY_LABELS[name] for name in errors)
+            raise ValueError(f"快捷键设置存在冲突：{names}")
         actions = {
             "add": self.commands.add.emit,
             "weekly_add": self.commands.weekly_add.emit,
@@ -463,16 +476,19 @@ class MemoApplication:
     def hotkeys(self):
         previous = dict(self.config.hotkeys or {})
         dialog = HotkeyDialog(previous)
+        self.hotkey_registry.suspend()
         if not self._exec_foreground(dialog):
+            self.register_hotkeys(previous)
             return
         values = dialog.values()
         errors = validate_hotkeys(values)
         if errors:
+            self.register_hotkeys(previous)
             raise ValueError("快捷键设置存在冲突")
-        self.register_hotkeys(values)
         try:
+            self.register_hotkeys(values)
             self.config.hotkeys = values
-            self.store.save_config(self.config)
+            self._save_config()
         except Exception:
             self.config.hotkeys = previous
             self.register_hotkeys(previous)
@@ -485,6 +501,6 @@ class MemoApplication:
                 self.tray.showMessage(PRODUCT_NAME, str(error))
                 return None
         return wrapped
-    def toggle_startup(self, checked=False): self.config.startup=checked; set_startup(checked,Path(sys.argv[0])); self.store.save_config(self.config); self.startup_action.setChecked(checked)
+    def toggle_startup(self, checked=False): self.config.startup=checked; set_startup(checked,Path(sys.argv[0])); self._save_config(); self.startup_action.setChecked(checked)
     def quit(self): self.qt.quit()
     def run(self): return self.qt.exec()

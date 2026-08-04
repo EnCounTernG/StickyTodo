@@ -3,6 +3,7 @@ from .hotkeys import (
     DEFAULT_HOTKEYS,
     HOTKEY_LABELS,
     HotkeyCaptureButton,
+    merge_hotkeys,
     validate_hotkeys,
 )
 from PySide6.QtWidgets import (
@@ -62,25 +63,34 @@ class ProjectDialog(QDialog):
         super().__init__(parent); self.store, self.on_change = store, on_change; self.setWindowTitle("项目管理"); self.setWindowFlag(Qt.WindowStaysOnTopHint, True); self.resize(360, 330)
         layout=QVBoxLayout(self)
         heading=QLabel("项目管理"); heading.setObjectName("dialogTitle"); layout.addWidget(heading)
-        subtitle=QLabel("项目独立保存；删除项目时，其备忘会迁移到“未分类”。"); subtitle.setObjectName("mutedText"); layout.addWidget(subtitle)
+        subtitle=QLabel("项目独立保存；删除项目时，其备忘和周报会迁移到“未分类”。"); subtitle.setObjectName("mutedText"); layout.addWidget(subtitle)
         self.list=QListWidget(); layout.addWidget(self.list)
         for text, fn in [("新建项目",self.add), ("重命名",self.rename), ("删除并迁移至未分类",self.delete)]:
             button=QPushButton(text); button.clicked.connect(fn); layout.addWidget(button)
         self.reload()
     def reload(self): self.list.clear(); self.list.addItems(self.store.projects())
     def selected(self): return self.list.currentItem().text() if self.list.currentItem() else None
+    def _mutate(self, operation):
+        try:
+            operation()
+            self.reload()
+            self.on_change()
+        except Exception as error:
+            QMessageBox.critical(self, "项目操作失败", str(error))
     def add(self):
         name,ok=QInputDialog.getText(self,"新建项目","项目名称")
-        if ok and name.strip(): self.store.add_project(name); self.reload(); self.on_change()
+        if ok and name.strip():
+            self._mutate(lambda: self.store.add_project(name))
     def rename(self):
         old=self.selected()
         if old:
             name,ok=QInputDialog.getText(self,"重命名项目","新名称",text=old)
-            if ok and name.strip(): self.store.rename_project(old,name); self.reload(); self.on_change()
+            if ok and name.strip():
+                self._mutate(lambda: self.store.rename_project(old,name))
     def delete(self):
         name=self.selected()
         if name and name != "未分类" and QMessageBox.question(self,"删除项目",f"将 {name} 的备忘迁移到未分类？") == QMessageBox.Yes:
-            self.store.delete_project(name); self.reload(); self.on_change()
+            self._mutate(lambda: self.store.delete_project(name))
 
 class ManageMemoRow(QWidget):
     def __init__(self, memo, parent=None):
@@ -401,7 +411,7 @@ class HotkeyDialog(QDialog):
 
         self.inputs = {}
         self.errors = {}
-        values = {**DEFAULT_HOTKEYS, **hotkeys}
+        values = merge_hotkeys(hotkeys)
         for name in DEFAULT_HOTKEYS:
             field = HotkeyCaptureButton(values[name])
             error = QLabel()
@@ -415,6 +425,9 @@ class HotkeyDialog(QDialog):
             cell.addWidget(error)
             self.inputs[name] = field
             self.errors[name] = error
+            field.capture_started.connect(
+                lambda current=name: self._keep_only_capture(current)
+            )
             layout.addRow(HOTKEY_LABELS[name], container)
 
         buttons = QDialogButtonBox(
@@ -426,6 +439,11 @@ class HotkeyDialog(QDialog):
 
     def values(self):
         return {name: field.shortcut() for name, field in self.inputs.items()}
+
+    def _keep_only_capture(self, current):
+        for name, field in self.inputs.items():
+            if name != current:
+                field.cancel_capture()
 
     def accept(self):
         errors = validate_hotkeys(self.values())

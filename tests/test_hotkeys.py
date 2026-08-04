@@ -11,6 +11,7 @@ from floating_memo.hotkeys import (
     DEFAULT_HOTKEYS,
     HotkeyCaptureButton,
     display_shortcut,
+    merge_hotkeys,
     shortcut_from_event,
     validate_hotkeys,
 )
@@ -48,6 +49,12 @@ class HotkeyTests(unittest.TestCase):
         self.assertIn("manage", errors)
         self.assertIn("toggle", errors)
         self.assertNotIn("unused", errors)
+
+    def test_legacy_custom_shortcut_wins_over_new_weekly_default(self):
+        merged = merge_hotkeys({"add": " Ctrl + Alt + W "})
+
+        self.assertEqual(merged["add"], "ctrl+alt+w")
+        self.assertEqual(merged["weekly_add"], "")
 
     def test_capture_accepts_combination_escape_restores_and_delete_clears(self):
         button = HotkeyCaptureButton("ctrl+a")

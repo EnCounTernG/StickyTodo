@@ -1,5 +1,6 @@
 import unittest
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -78,6 +79,9 @@ class AppTests(unittest.TestCase):
         class Store:
             def __init__(self):
                 self.saved = []
+
+            def load_config(self):
+                return AppConfig()
 
             def save_config(self, config):
                 self.saved.append(config.to_dict())
@@ -210,6 +214,21 @@ class AppTests(unittest.TestCase):
     def test_command_bridge_exposes_weekly_add_signal(self):
         self.assertTrue(hasattr(app_module.CommandBridge, "weekly_add"))
 
+    def test_hotkey_dialog_suspends_old_bindings_and_cancel_restores_them(self):
+        application = MemoApplication.__new__(MemoApplication)
+        application.config = AppConfig(hotkeys={"add": "ctrl+alt+n"})
+        application.hotkey_registry = SimpleNamespace(suspend=Mock())
+        application.register_hotkeys = Mock()
+        application._exec_foreground = lambda dialog: 0
+
+        with patch("floating_memo.app.HotkeyDialog"):
+            application.hotkeys()
+
+        application.hotkey_registry.suspend.assert_called_once_with()
+        application.register_hotkeys.assert_called_once_with(
+            {"add": "ctrl+alt+n"}
+        )
+
     def test_add_weekly_closes_dialog_without_quitting_or_refreshing_overlay(self):
         application = MemoApplication.__new__(MemoApplication)
         application.weekly_store = SimpleNamespace(
@@ -243,6 +262,32 @@ class AppTests(unittest.TestCase):
         self.assertEqual(application.project_added, "Alpha")
         self.assertFalse(application.quit_called)
         application.refresh.assert_not_called()
+
+    def test_saving_cached_preferences_preserves_new_project_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = app_module.MemoStore(Path(temp))
+            application = MemoApplication.__new__(MemoApplication)
+            application.store = store
+            application.config = store.load_config()
+            store.add_project("WeeklyOnly")
+            application.config.opacity = 0.55
+
+            application._save_config()
+
+            loaded = store.load_config()
+            self.assertIn("WeeklyOnly", loaded.projects)
+            self.assertEqual(loaded.opacity, 0.55)
+
+            store.rename_project("WeeklyOnly", "Renamed")
+            application.config.opacity = 0.65
+            application._save_config()
+            self.assertIn("Renamed", store.load_config().projects)
+            self.assertNotIn("WeeklyOnly", store.load_config().projects)
+
+            store.delete_project("Renamed")
+            application.config.opacity = 0.75
+            application._save_config()
+            self.assertNotIn("Renamed", store.load_config().projects)
 
     def test_refresh_gate_redraws_only_when_data_changes(self):
         revision = ["initial"]

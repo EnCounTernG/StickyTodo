@@ -2,13 +2,16 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from floating_memo.store import MemoStore
-from floating_memo.ui import HotkeyDialog, ManageDialog, SettingsDialog
+from floating_memo.ui import HotkeyDialog, ManageDialog, ProjectDialog, SettingsDialog
 from floating_memo.app import MemoRow, Overlay
 
 
@@ -41,6 +44,42 @@ class ManageDialogTests(unittest.TestCase):
         self.assertEqual(dialog.result(), 0)
         self.assertFalse(dialog.errors["add"].isHidden())
         self.assertFalse(dialog.errors["manage"].isHidden())
+        dialog.close()
+
+    def test_starting_one_hotkey_capture_cancels_the_previous_row(self):
+        dialog = HotkeyDialog({"add": "ctrl+a", "manage": "ctrl+m"})
+        first = dialog.inputs["add"]
+        second = dialog.inputs["manage"]
+        first.start_capture()
+        second.start_capture()
+
+        QApplication.sendEvent(
+            first,
+            QKeyEvent(QEvent.KeyPress, Qt.Key_Y, Qt.ControlModifier),
+        )
+
+        self.assertEqual(first.shortcut(), "ctrl+a")
+        dialog.close()
+
+    def test_project_rename_failure_is_reported_inside_dialog(self):
+        class Service:
+            def projects(self):
+                return ["Old"]
+
+            def rename_project(self, old, new):
+                raise OSError("disk full")
+
+        dialog = ProjectDialog(Service(), lambda: None)
+        dialog.list.setCurrentRow(0)
+
+        with patch(
+            "floating_memo.ui.QInputDialog.getText",
+            return_value=("New", True),
+        ), patch("floating_memo.ui.QMessageBox.critical") as critical:
+            dialog.rename()
+
+        critical.assert_called_once()
+        self.assertIn("disk full", critical.call_args.args[2])
         dialog.close()
 
     def test_manage_rows_reserve_height_for_body_and_wrapping(self):

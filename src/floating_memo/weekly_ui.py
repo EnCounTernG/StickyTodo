@@ -254,8 +254,12 @@ class WeeklyManagerDialog(QDialog):
             return
         entry = self.store.get(entry_id)
         self.editor_project.clear()
-        self.editor_project.addItems(self.project_provider())
-        self.editor_project.setCurrentText(entry.project)
+        projects = list(self.project_provider())
+        if "未分类" not in projects:
+            projects.append("未分类")
+        self.editor_project.addItems(projects)
+        target_project = entry.project if entry.project in projects else "未分类"
+        self.editor_project.setCurrentText(target_project)
         self.editor_week.setDate(to_qdate(date.fromisoformat(entry.week_start)))
         self.editor_text.setPlainText(entry.text)
 
@@ -273,25 +277,31 @@ class WeeklyManagerDialog(QDialog):
             self.project_provider(), self.selected_week(), self
         )
         if dialog.exec():
-            project, text, week = dialog.values()
-            entry = self.store.add(project, text, week)
-            self.reload_weeks(select_week=week)
-            self.select_entry(entry.id)
+            try:
+                project, text, week = dialog.values()
+                entry = self.store.add(project, text, week)
+                self.reload_weeks(select_week=week)
+                self.select_entry(entry.id)
+            except Exception as error:
+                QMessageBox.critical(self, "新增失败", str(error))
 
     def _save(self):
         entry_id = self.selected_entry_id()
         text = self.editor_text.toPlainText().strip()
         if not entry_id or not text:
             return
-        entry = self.store.update(
-            entry_id,
-            self.editor_project.currentText(),
-            text,
-            from_qdate(self.editor_week.date()),
-        )
-        target_week = date.fromisoformat(entry.week_start)
-        self.reload_weeks(select_week=target_week)
-        self.select_entry(entry.id)
+        try:
+            entry = self.store.update(
+                entry_id,
+                self.editor_project.currentText(),
+                text,
+                from_qdate(self.editor_week.date()),
+            )
+            target_week = date.fromisoformat(entry.week_start)
+            self.reload_weeks(select_week=target_week)
+            self.select_entry(entry.id)
+        except Exception as error:
+            QMessageBox.critical(self, "保存失败", str(error))
 
     def _delete(self):
         entry_id = self.selected_entry_id()
@@ -301,5 +311,8 @@ class WeeklyManagerDialog(QDialog):
             "确定删除当前完成内容吗？",
         ) == QMessageBox.Yes:
             week = self.selected_week()
-            self.store.delete(entry_id)
-            self.reload_weeks(select_week=week)
+            try:
+                self.store.delete(entry_id)
+                self.reload_weeks(select_week=week)
+            except Exception as error:
+                QMessageBox.critical(self, "删除失败", str(error))
