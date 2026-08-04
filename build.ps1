@@ -1,7 +1,22 @@
 $ErrorActionPreference = 'Stop'
-& .\.venv\Scripts\pyinstaller.exe --noconfirm --clean --windowed --onedir --name StickyTodo --paths src main.py
-New-Item -ItemType Directory -Force -Path .\dist\StickyTodo\data | Out-Null
-Copy-Item .\data\memos.example.json .\dist\StickyTodo\data\memos.json -Force
-Copy-Item .\data\weekly_reports.example.json .\dist\StickyTodo\data\weekly_reports.json -Force
-Copy-Item .\README.md .\dist\StickyTodo\README.md -Force
-Write-Host 'Portable app: dist\StickyTodo\StickyTodo.exe'
+$portableRoot = Join-Path $PSScriptRoot 'dist\StickyTodo'
+$examplesRoot = Join-Path $PSScriptRoot 'data'
+$dataHelper = Join-Path $PSScriptRoot 'scripts\portable_data.ps1'
+$backupRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("StickyTodo-build-" + [guid]::NewGuid())
+
+& $dataHelper -Action Backup -PortableRoot $portableRoot -BackupRoot $backupRoot -ExamplesRoot $examplesRoot
+try {
+    & .\.venv\Scripts\pyinstaller.exe --noconfirm --clean --windowed --onedir --name StickyTodo --paths src main.py
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller failed with exit code $LASTEXITCODE"
+    }
+    & $dataHelper -Action Restore -PortableRoot $portableRoot -BackupRoot $backupRoot -ExamplesRoot $examplesRoot
+    Copy-Item .\README.md .\dist\StickyTodo\README.md -Force
+    Write-Host 'Portable app: dist\StickyTodo\StickyTodo.exe'
+}
+finally {
+    if (Test-Path -LiteralPath $backupRoot) {
+        & $dataHelper -Action Restore -PortableRoot $portableRoot -BackupRoot $backupRoot -ExamplesRoot $examplesRoot
+        Remove-Item -LiteralPath $backupRoot -Recurse -Force
+    }
+}

@@ -6,6 +6,7 @@ build/
 dist/
 outputs/
 work/
+backups/
 data/memos.json
 config.json
 *.spec.bak
