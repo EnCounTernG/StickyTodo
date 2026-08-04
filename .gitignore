@@ -10,3 +10,4 @@ data/memos.json
 config.json
 *.spec.bak
 .superpowers/
+.worktrees/
