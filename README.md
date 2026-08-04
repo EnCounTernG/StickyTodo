@@ -44,18 +44,30 @@
 | --- | --- |
 | 添加待办 | `Ctrl + Alt + N` |
 | 管理待办 | `Ctrl + Alt + M` |
+| 新增周报内容 | `Ctrl + Alt + W` |
 | 显示或隐藏 | `Ctrl + Alt + H` |
 | 移动便签 | `Ctrl + 方向键` |
 | 增加透明度 | `Ctrl + Alt + Page Up` |
 | 降低透明度 | `Ctrl + Alt + Page Down` |
 
-所有全局快捷键均可在托盘菜单的“快捷键管理”中修改。
+所有全局快捷键均可在托盘菜单的“快捷键管理”中修改。点击“录入”后直接按组合键；`Esc` 取消本次录入，`Delete` 或 `Backspace` 清空。重复组合键或不带修饰键的普通按键不会被保存。
+
+## 周报管理
+
+- 托盘菜单“新增周报内容”或 `Ctrl + Alt + W`：记录一条已完成内容。
+- 周次按周一至周日计算，默认当前周，也可以选择历史周补录。
+- 托盘菜单“周报管理”：左侧选择周次，右侧按项目查看、修改、移动或删除条目。
+- 周报用于工作回顾，不会显示在桌面便利贴中，也不会导致主便签刷新闪烁。
+
+周报项目与备忘项目共享。重命名项目会同步更新历史周报；删除项目会把相关备忘和周报内容迁移到“未分类”。
 
 ## 数据与迁移
 
-待办保存在程序目录下的 `data/memos.json`，外观、位置、项目和快捷键设置保存在 `config.json`。
+待办保存在程序目录下的 `data/memos.json`，周报保存在 `data/weekly_reports.json`，外观、位置、项目和快捷键设置保存在 `config.json`。
 
-迁移到另一台 Windows 计算机时，退出 StickyTodo 后复制整个程序目录即可。不同版本需要共享内容时，也可以把旧版本的 `data/memos.json` 和 `config.json` 复制到新版本目录。仓库和官方便携包只包含空白数据模板，不包含开发者的个人待办。
+迁移到另一台 Windows 计算机时，退出 StickyTodo 后复制整个程序目录即可。不同版本需要共享内容时，也可以把旧版本的 `data/memos.json`、`data/weekly_reports.json` 和 `config.json` 复制到新版本目录。旧版本没有周报文件时无需处理，新版本会在第一次写入时自动创建。仓库和官方便携包只包含空白数据模板，不包含开发者的个人待办或周报。
+
+程序关闭时，可以直接用 UTF-8 文本编辑器修改 `data/weekly_reports.json`，也可以由 Codex 或 Claude Code 按现有 JSON 记录格式写入。
 
 ## 供 Codex / Claude Code 写入
 
@@ -88,5 +100,5 @@ $env:PYTHONPATH = "src"
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-打包结果位于 `dist\StickyTodo`。构建脚本只会把空白的 `data/memos.example.json` 写入发布目录，不会打包本机现有待办。
+打包结果位于 `dist\StickyTodo`。构建脚本只会把空白的 `data/memos.example.json` 和 `data/weekly_reports.example.json` 写入发布目录，不会打包本机现有待办或周报。
 
