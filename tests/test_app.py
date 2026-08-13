@@ -40,6 +40,18 @@ class AppTests(unittest.TestCase):
         application.overlay.reload.assert_called_once_with()
         application._save_config.assert_called_once_with()
 
+    def test_toggle_restores_visibility_when_config_save_fails(self):
+        application = MemoApplication.__new__(MemoApplication)
+        application.config = AppConfig(visible=True)
+        application.overlay = Mock()
+        application._save_config = Mock(side_effect=OSError("disk full"))
+
+        with self.assertRaisesRegex(OSError, "disk full"):
+            application.toggle()
+
+        self.assertTrue(application.config.visible)
+        application.overlay.reload.assert_called_once_with()
+
     def test_product_name_is_stickytodo(self):
         self.assertEqual(getattr(app_module, "PRODUCT_NAME", None), "StickyTodo")
 

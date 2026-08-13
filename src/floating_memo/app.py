@@ -422,9 +422,15 @@ class MemoApplication:
         )
         self._exec_foreground(dialog)
     def toggle(self):
-        self.config.visible = not self.config.visible
+        previous = self.config.visible
+        self.config.visible = not previous
+        try:
+            self._save_config()
+        except Exception:
+            self.config.visible = previous
+            self.overlay.reload()
+            raise
         self.overlay.reload()
-        self._save_config()
     def settings(self):
         snapshot = replace(self.config)
         dialog = SettingsDialog(self.config)
