@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QSize, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
@@ -146,6 +146,7 @@ class WeeklyManagerDialog(QDialog):
         panes = QHBoxLayout()
         self.weeks = QListWidget()
         self.weeks.setMinimumWidth(220)
+        self.weeks.setSpacing(6)
         self.weeks.currentItemChanged.connect(self.reload_entries)
         panes.addWidget(self.weeks, 1)
 
@@ -208,6 +209,8 @@ class WeeklyManagerDialog(QDialog):
             item = QListWidgetItem(
                 f"{week_title(week)}\n{week_range_label(week)}"
             )
+            line_height = self.weeks.fontMetrics().lineSpacing()
+            item.setSizeHint(QSize(0, line_height * 2 + 12))
             item.setData(Qt.UserRole, week.isoformat())
             self.weeks.addItem(item)
             if week == desired:

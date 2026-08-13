@@ -59,6 +59,32 @@ class WeeklyUiTests(unittest.TestCase):
             )
             dialog.close()
 
+    def test_week_rows_reserve_two_lines_and_visible_spacing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = WeeklyStore(Path(temp))
+            store.add("Alpha", "First", date(2026, 8, 3))
+            store.add("Alpha", "Second", date(2026, 8, 10))
+            dialog = WeeklyManagerDialog(
+                store,
+                lambda: ["Alpha", "未分类"],
+                today=date(2026, 8, 10),
+            )
+            dialog.show()
+            self.app.processEvents()
+
+            line_height = dialog.weeks.fontMetrics().lineSpacing()
+            self.assertEqual(dialog.weeks.spacing(), 6)
+            self.assertGreaterEqual(
+                dialog.weeks.item(0).sizeHint().height(),
+                line_height * 2 + 12,
+            )
+            self.assertGreaterEqual(
+                dialog.weeks.visualItemRect(dialog.weeks.item(1)).top()
+                - dialog.weeks.visualItemRect(dialog.weeks.item(0)).bottom(),
+                6,
+            )
+            dialog.close()
+
     def test_manager_can_move_entry_to_another_week(self):
         with tempfile.TemporaryDirectory() as temp:
             store = WeeklyStore(Path(temp))
