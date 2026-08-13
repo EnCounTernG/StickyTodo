@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from floating_memo.store import MemoStore
 from floating_memo.ui import HotkeyDialog, ManageDialog, ProjectDialog, SettingsDialog
@@ -19,6 +19,79 @@ class ManageDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_overlay_renders_only_unresolved_memos_and_active_projects(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoStore(Path(temp))
+            completed = store.add("Finished Project", "Already done")
+            store.set_resolved(completed.id, True)
+            store.add("Active Project", "Still open")
+            config = store.load_config()
+            config.visible = True
+
+            overlay = Overlay(store, config)
+            self.app.processEvents()
+
+            visible_text = []
+            for index in range(overlay.layout.count()):
+                widget = overlay.layout.itemAt(index).widget()
+                if isinstance(widget, MemoRow):
+                    visible_text.append(widget.memo.text)
+                elif isinstance(widget, QLabel):
+                    visible_text.append(widget.text())
+            self.assertIn("ACTIVE PROJECT", visible_text)
+            self.assertIn("Still open", visible_text)
+            self.assertNotIn("FINISHED PROJECT", visible_text)
+            self.assertNotIn("Already done", visible_text)
+            overlay.close()
+
+    def test_overlay_auto_hides_without_active_memos_and_reappears_on_restore(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoStore(Path(temp))
+            memo = store.add("Project", "Task")
+            config = store.load_config()
+            config.visible = True
+            overlay = Overlay(store, config)
+            self.app.processEvents()
+            self.assertTrue(overlay.isVisible())
+
+            store.set_resolved(memo.id, True)
+            overlay.reload()
+            self.app.processEvents()
+            self.assertFalse(overlay.isVisible())
+            self.assertTrue(config.visible)
+
+            store.set_resolved(memo.id, False)
+            overlay.reload()
+            self.app.processEvents()
+            self.assertTrue(overlay.isVisible())
+            overlay.close()
+
+    def test_overlay_stays_hidden_when_user_visibility_preference_is_off(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoStore(Path(temp))
+            store.add("Project", "Task")
+            config = store.load_config()
+            config.visible = False
+
+            overlay = Overlay(store, config)
+            overlay.reload()
+            self.app.processEvents()
+
+            self.assertFalse(overlay.isVisible())
+            overlay.close()
+
+    def test_manage_dialog_keeps_completed_memos_visible(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MemoStore(Path(temp))
+            memo = store.add("Project", "Completed task")
+            store.set_resolved(memo.id, True)
+
+            dialog = ManageDialog(store, lambda: None)
+
+            self.assertEqual(dialog.list.count(), 1)
+            self.assertEqual(dialog.list.item(0).data(Qt.UserRole), memo.id)
+            dialog.close()
 
     def test_selected_memo_can_be_edited_and_saved(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -28,6 +28,18 @@ class FakeStyle:
 
 
 class AppTests(unittest.TestCase):
+    def test_toggle_persists_user_visibility_preference_and_reloads_overlay(self):
+        application = MemoApplication.__new__(MemoApplication)
+        application.config = AppConfig(visible=True)
+        application.overlay = Mock()
+        application._save_config = Mock()
+
+        application.toggle()
+
+        self.assertFalse(application.config.visible)
+        application.overlay.reload.assert_called_once_with()
+        application._save_config.assert_called_once_with()
+
     def test_product_name_is_stickytodo(self):
         self.assertEqual(getattr(app_module, "PRODUCT_NAME", None), "StickyTodo")
 

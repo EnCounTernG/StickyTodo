@@ -194,7 +194,13 @@ class Overlay(QWidget):
     def __init__(self, store, config):
         super().__init__(); self.store, self.config = store, config
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool); self.setAttribute(Qt.WA_TranslucentBackground); self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.layout=QVBoxLayout(self); self.layout.setContentsMargins(22,16,22,16); self.layout.setSpacing(0); self.apply_appearance(); self.reload(); self.move(config.x,config.y); self.show(); apply_click_through(self)
+        self.layout=QVBoxLayout(self)
+        self.layout.setContentsMargins(22,16,22,16)
+        self.layout.setSpacing(0)
+        self.apply_appearance()
+        self.move(config.x,config.y)
+        self.reload()
+        apply_click_through(self)
 
     def apply_appearance(self):
         self.config.normalize_appearance()
@@ -214,16 +220,19 @@ class Overlay(QWidget):
         painter.setBrush(background)
         painter.setPen(QPen(accent, 2))
         painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 14, 14)
+    def active_memos(self):
+        return [memo for memo in self.store.ordered() if not memo.resolved]
+
     def reload(self):
         self.setUpdatesEnabled(False)
         self.apply_appearance()
-        while self.layout.count(): self.layout.takeAt(0).widget().deleteLater()
+        while self.layout.count():
+            item = self.layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
         fg=rgba(self.config.foreground, self.config.foreground_opacity)
-        memos = self.store.ordered()
-        if not memos:
-            empty = QLabel("还没有备忘\n\n按 Ctrl + Alt + N 添加第一条"); empty.setAlignment(Qt.AlignCenter)
-            empty.setMinimumSize(300, 180); empty.setStyleSheet(f"color:{fg}; font-size: 15px; font-style: italic; background: transparent; border: none;")
-            self.layout.addWidget(empty)
+        memos = self.active_memos()
         current=None
         margins = self.layout.contentsMargins()
         row_width = (
@@ -257,6 +266,7 @@ class Overlay(QWidget):
         )
         self.setUpdatesEnabled(True)
         self.update()
+        self.setVisible(self.config.visible and bool(memos))
 
 class MemoApplication:
     def __init__(self, root: Path):
@@ -411,7 +421,10 @@ class MemoApplication:
             self.weekly_store, self.project_service.projects
         )
         self._exec_foreground(dialog)
-    def toggle(self): self.overlay.setVisible(not self.overlay.isVisible())
+    def toggle(self):
+        self.config.visible = not self.config.visible
+        self.overlay.reload()
+        self._save_config()
     def settings(self):
         snapshot = replace(self.config)
         dialog = SettingsDialog(self.config)
