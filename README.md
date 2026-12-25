@@ -4,9 +4,22 @@
 
 ![StickyTodo 主便签](docs/images/stickytodo-main.png)
 
+## 2.1 本地预览版
+
+单击托盘图标进入待办管理。右键可打开周报、外观和快捷键设置，或选「找回便签」将便签移回主屏并显示。有多个显示器时可切换到下一屏。全局热键在应用的编辑窗口打开时暂停响应，避免误移动或重复弹窗。
+
+- 通过「今天」查看今天到期和已逾期的待办。「星标」收集未完成的重点事项。分类按钮上的数字是分类总数，搜索框在当前分类中筛选，列表每页最多 60 项。
+- 项目内按星标、截止日、优先级、创建时间排序。长文只在桌面显示摘要，管理窗口可查看全文。
+- 托盘里的「每日到期提醒」默认关闭。打开后，在程序运行且未打开编辑窗口时，每天最多向 Windows 发送一次数量提示，实际显示受系统通知设置影响。
+- 管理窗口内用 Ctrl+N 新建、Ctrl+F 搜索、Ctrl+S 保存、F5 刷新。切换记录会临时保留草稿，关闭前请保存。「标记完成」同时保存当前编辑。
+- 误删的待办可在回收站还原，永久删除不可撤销。回收站内容仍在本地数据文件中。周报删除不进入待办回收站。
+- 选择已完成待办后可手动「记入周报」，按完成日期预填周次。周报管理可复制所选周已保存的全部内容。
+
+![每周回顾](docs/images/stickytodo-weekly.png)
+
 ## 功能亮点
 
-- 单张连续便签背景，未完成内容在上，已完成内容在下
+- 单张连续便签只显示未完成事项，全部完成后自动隐藏
 - 按项目归类待办，项目名称以大标题显示
 - 低、中、高三级优先级，并以不同颜色标识
 - 支持新增、编辑、删除、完成和恢复待办
@@ -32,7 +45,7 @@
 ## 下载与运行
 
 1. 打开 [Releases](https://github.com/EnCounTernG/StickyTodo/releases)。
-2. 下载最新的 `StickyTodo-*-windows-x64.zip`。
+2. 下载相应版本的 Windows ZIP 便携包。
 3. 解压整个压缩包，双击 `StickyTodo.exe`。
 4. 如需开机启动，在系统托盘右键 StickyTodo，勾选“开机自启”。
 
@@ -47,10 +60,12 @@
 | 新增周报内容 | `Ctrl + Alt + W` |
 | 显示或隐藏 | `Ctrl + Alt + H` |
 | 移动便签 | `Ctrl + 方向键` |
-| 增加透明度 | `Ctrl + Alt + Page Up` |
-| 降低透明度 | `Ctrl + Alt + Page Down` |
+| 更不透明 | `Ctrl + Alt + Page Up` |
+| 更透明 | `Ctrl + Alt + Page Down` |
 
 所有全局快捷键均可在托盘菜单的“快捷键管理”中修改。点击“录入”后直接按组合键；`Esc` 取消本次录入，`Delete` 或 `Backspace` 清空。重复组合键或不带修饰键的普通按键不会被保存。
+
+Windows 版由系统直接注册全局快捷键。托盘菜单显示不可用的数量，打开「快捷键管理」可查看具体原因；某一项被占用时，其他可用的组合仍会生效。全局快捷键会优先于其他应用的同名快捷键，例如 Ctrl+方向键。若影响编辑器操作，请重新录入或清空该项。打开 StickyTodo 的编辑或设置窗口会暂时释放全局快捷键，关闭窗口后自动恢复。桌面上没有未完成事项时，便签保持隐藏，但仍可用快捷键添加待办或进入管理窗口。
 
 ## 周报管理
 
@@ -62,6 +77,8 @@
 周报项目与备忘项目共享。重命名项目会同步更新历史周报；删除项目会把相关备忘和周报内容迁移到“未分类”。
 
 ## 数据与迁移
+
+升级前退出旧版并备份整个旧目录。将三份数据复制到新版目录，不要让两版同时写入。新版会增加 `due_date`、`starred` 和 `deleted_at` 字段，旧程序可能无法读取新版写过的数据。如需回退，请使用升级前的备份。换目录后需要重新勾选开机自启。
 
 待办保存在程序目录下的 `data/memos.json`，周报保存在 `data/weekly_reports.json`，外观、位置、项目和快捷键设置保存在 `config.json`。
 
@@ -91,11 +108,13 @@
 ```powershell
 python memoctl.py add --project "桌面应用" --text "测试桌面待办便签"
 python memoctl.py add --project "桌面应用" --text "处理高优先级事项" --priority high
+python memoctl.py add --project "阅读" --text "归还图书" --star --due 2027-01-05
+python memoctl.py trash
 python memoctl.py list
 python memoctl.py resolve --id "粘贴 list 输出的 id"
 ```
 
-优先级可使用 `low`、`medium` 或 `high`。程序会检测数据文件变化并刷新主便签。
+可在子命令之前传入 `--data-root` 指向实际便携目录。用 `undelete --id` 从回收站还原，用 `restore --id` 取消完成。优先级可使用 `low`、`medium` 或 `high`。程序会检测数据文件变化并刷新主便签。
 
 ## 从源码运行
 
@@ -115,5 +134,5 @@ $env:PYTHONPATH = "src"
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-打包结果位于 `dist\StickyTodo`。构建脚本只会把空白的 `data/memos.example.json` 和 `data/weekly_reports.example.json` 写入发布目录，不会打包本机现有待办或周报。
+打包结果位于 `dist\StickyTodo`。如果目录已有本地内容，构建脚本会备份和恢复数据，切勿直接分发个人目录。首次构建使用空白的 `data/memos.example.json` 和 `data/weekly_reports.example.json` 初始化数据。
 

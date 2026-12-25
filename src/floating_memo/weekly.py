@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .models import WeeklyEntry
-from .persistence import atomic_write_bytes, atomic_write_json
+from .persistence import atomic_write_bytes, atomic_write_json, serialized
 
 
 def monday_for(value: date) -> date:
@@ -26,20 +26,21 @@ def week_range_label(week_start: date) -> str:
 
 class WeeklyStore:
     def __init__(self, root: Path):
+        self.root = root
         self.path = root / "data" / "weekly_reports.json"
         self.load_errors: list[str] = []
 
     @staticmethod
     def _now() -> str:
-        return datetime.now(UTC).isoformat()
+        return datetime.now(timezone.utc).isoformat()
 
     def _load(self) -> list[WeeklyEntry]:
         self.load_errors = []
         if not self.path.exists():
             return []
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as error:
+            raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
+        except (json.JSONDecodeError, UnicodeError) as error:
             self.load_errors.append(str(error))
             return []
         if not isinstance(raw, list):
@@ -47,13 +48,21 @@ class WeeklyStore:
             return []
 
         entries = []
+        seen = set()
         for index, item in enumerate(raw):
             try:
                 entry = WeeklyEntry.from_dict(item)
+                if not all(
+                    isinstance(v, str) and v.strip() for v in entry.to_dict().values()
+                ):
+                    raise ValueError("周报字段缺失或类型错误")
+                if entry.id in seen:
+                    raise ValueError("重复的周报 ID")
                 parsed = date.fromisoformat(entry.week_start)
                 entry.week_start = monday_for(parsed).isoformat()
-                if not entry.project.strip() or not entry.text.strip():
-                    raise ValueError("project and text are required")
+                if monday_for(parsed) > date.max - timedelta(days=6):
+                    raise ValueError("日期超出范围")
+                seen.add(entry.id)
                 entries.append(entry)
             except (TypeError, KeyError, ValueError) as error:
                 self.load_errors.append(f"record {index}: {error}")
@@ -61,8 +70,11 @@ class WeeklyStore:
 
     def _save(self, entries: list[WeeklyEntry]) -> None:
         if self.load_errors and self.path.exists():
+            backup = self.path.with_suffix(".invalid.bak")
+            if backup.exists():
+                backup = self.path.with_suffix(f".{uuid.uuid4().hex}.invalid.bak")
             atomic_write_bytes(
-                self.path.with_suffix(".invalid.bak"),
+                backup,
                 self.path.read_bytes(),
             )
         atomic_write_json(self.path, [entry.to_dict() for entry in entries])
@@ -93,6 +105,7 @@ class WeeklyStore:
             raise ValueError("Project and completed content are required")
         return project, text
 
+    @serialized
     def add(self, project: str, text: str, week: date) -> WeeklyEntry:
         project, text = self._validated(project, text)
         now = self._now()
@@ -109,11 +122,16 @@ class WeeklyStore:
         self._save(entries)
         return entry
 
-    def update(self, entry_id: str, project: str, text: str, week: date) -> WeeklyEntry:
+    @serialized
+    def update(
+        self, entry_id: str, project: str, text: str, week: date, *, expected=None
+    ) -> WeeklyEntry:
         project, text = self._validated(project, text)
         entries = self._load()
         for entry in entries:
             if entry.id == entry_id:
+                if expected is not None and expected != entry.updated_at:
+                    raise ValueError("该记录已在其他地方修改，请重新选择")
                 entry.project = project
                 entry.text = text
                 entry.week_start = monday_for(week).isoformat()
@@ -122,13 +140,19 @@ class WeeklyStore:
                 return entry
         raise KeyError(f"Weekly entry not found: {entry_id}")
 
-    def delete(self, entry_id: str) -> None:
+    @serialized
+    def delete(self, entry_id: str, *, expected=None) -> None:
         entries = self._load()
+        if expected is not None and any(
+            e.id == entry_id and e.updated_at != expected for e in entries
+        ):
+            raise ValueError("记录已修改，请重新选择")
         kept = [entry for entry in entries if entry.id != entry_id]
         if len(kept) == len(entries):
             raise KeyError(f"Weekly entry not found: {entry_id}")
         self._save(kept)
 
+    @serialized
     def rename_project(self, old: str, new: str) -> None:
         new = new.strip()
         if not new:

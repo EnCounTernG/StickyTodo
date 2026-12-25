@@ -2,21 +2,27 @@ from __future__ import annotations
 import sys
 from dataclasses import fields, replace
 from pathlib import Path
+from datetime import date
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication, QMenu, QStyle, QSystemTrayIcon, QMessageBox
+from .design import install_style, icon
+from .overlay import MemoRow as MemoRow, Overlay
 from .hotkeys import HOTKEY_LABELS, merge_hotkeys, validate_hotkeys
+from .native_hotkeys import NativeHotkeys
 from .projects import ProjectService
 from .store import MemoStore
-from .ui import AddDialog, HotkeyDialog, ManageDialog, ProjectDialog, SettingsDialog, THEMES
+from .ui import AddDialog, HotkeyDialog, ManageDialog, ProjectDialog, SettingsDialog
 from .weekly import WeeklyStore
 from .weekly_ui import WeeklyAddDialog, WeeklyManagerDialog
-from .windows import apply_click_through, set_startup
+from .windows import startup_enabled, set_startup
 
 PRODUCT_NAME = "StickyTodo"
 
+
 class CommandBridge(QObject):
-    """Moves global-hotkey callbacks from keyboard's worker thread to Qt's UI thread."""
+    """Queue commands outside native message dispatch and any listener threads."""
+
     add = Signal()
     weekly_add = Signal()
     manage = Signal()
@@ -58,16 +64,12 @@ class HotkeyRegistry:
         try:
             for shortcut, callback in shortcuts.items():
                 if shortcut:
-                    new_handles.append(
-                        self.keyboard.add_hotkey(shortcut, callback)
-                    )
+                    new_handles.append(self.keyboard.add_hotkey(shortcut, callback))
         except Exception as error:
             for handle in new_handles:
                 self.keyboard.remove_hotkey(handle)
             action = labels.get(shortcut, shortcut)
-            raise RuntimeError(
-                f"无法注册 {action}（{shortcut}）：{error}"
-            ) from error
+            raise RuntimeError(f"无法注册 {action}（{shortcut}）：{error}") from error
         old_handles = self.handles
         self.handles = new_handles
         for handle in old_handles:
@@ -83,344 +85,278 @@ def standard_tray_icon(style):
     """Return the tray icon using Qt 6's enum, not a QCommonStyle attribute."""
     return style.standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView)
 
-def rgba(hex_color, opacity):
-    color=hex_color.lstrip('#'); return f"rgba({int(color[0:2],16)},{int(color[2:4],16)},{int(color[4:6],16)},{round(opacity*255)})"
-
 
 def copy_config_values(target, source):
     for field in fields(source):
         setattr(target, field.name, getattr(source, field.name))
 
 
-class MemoRow(QWidget):
-    """Compact plain-text row without rich-text document margins."""
-
-    def __init__(self, memo, foreground, parent=None, spacing=0):
-        super().__init__(parent)
-        self.memo = memo
-        self.extra_spacing = spacing
-        self.row_layout = QHBoxLayout(self)
-        self.row_layout.setContentsMargins(14, 0, 0, spacing)
-        self.row_layout.setSpacing(5)
-
-        self.status = QLabel("✓" if memo.resolved else "•")
-        self.status.setStyleSheet(
-            f"color:{foreground}; background:transparent; border:none;"
-        )
-        self.row_layout.addWidget(self.status)
-
-        priority_label = {"low": "低", "medium": "中", "high": "高"}[memo.priority]
-        priority_color = {"low": "#2E7D32", "medium": "#B26A00", "high": "#C62828"}[memo.priority]
-        self.priority = QLabel(f"[{priority_label}]")
-        self.priority.setStyleSheet(
-            f"color:{priority_color}; font-size:13px; font-weight:700;"
-            "background:transparent; border:none; margin:0; padding:0;"
-        )
-        self.row_layout.addWidget(self.priority)
-
-        self.text = QLabel(memo.text)
-        self.text.setWordWrap(True)
-        text_font = self.text.font()
-        text_font.setPixelSize(13)
-        text_font.setStrikeOut(memo.resolved)
-        self.text.setFont(text_font)
-        self.text.setStyleSheet(
-            f"color:{'#887F64' if memo.resolved else foreground};"
-            "background:transparent; border:none; margin:0; padding:0;"
-        )
-        self.row_layout.addWidget(self.text, 1)
-
-        self.setStyleSheet("background:transparent; border:none;")
-
-    def _text_width(self, width):
-        margins = self.row_layout.contentsMargins()
-        fixed_width = (
-            margins.left()
-            + margins.right()
-            + self.status.sizeHint().width()
-            + self.priority.sizeHint().width()
-            + self.row_layout.spacing() * 2
-        )
-        return max(80, width - fixed_width)
-
-    def required_content_height(self, width):
-        self.ensurePolished()
-        self.status.ensurePolished()
-        self.priority.ensurePolished()
-        self.text.ensurePolished()
-        text_width = self._text_width(width)
-        text_rect = self.text.fontMetrics().boundingRect(
-            0,
-            0,
-            text_width,
-            10000,
-            Qt.TextWordWrap,
-            self.memo.text,
-        )
-        text_height = max(
-            self.text.fontMetrics().lineSpacing(),
-            text_rect.height(),
-        )
-        return max(
-            self.status.fontMetrics().lineSpacing(),
-            self.priority.fontMetrics().lineSpacing(),
-            text_height,
-        )
-
-    def set_available_width(self, width):
-        text_width = self._text_width(width)
-        content_height = self.required_content_height(width)
-        text_rect = self.text.fontMetrics().boundingRect(
-            0,
-            0,
-            text_width,
-            10000,
-            Qt.TextWordWrap,
-            self.memo.text,
-        )
-        text_height = max(
-            self.text.fontMetrics().lineSpacing(),
-            text_rect.height(),
-        )
-        margins = self.row_layout.contentsMargins()
-        self.setFixedWidth(width)
-        self.text.setFixedSize(text_width, text_height)
-        self.setFixedHeight(
-            margins.top() + content_height + margins.bottom()
-        )
-
-
-class Overlay(QWidget):
-    def __init__(self, store, config):
-        super().__init__(); self.store, self.config = store, config
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool); self.setAttribute(Qt.WA_TranslucentBackground); self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.layout=QVBoxLayout(self)
-        self.layout.setContentsMargins(22,16,22,16)
-        self.layout.setSpacing(0)
-        self.apply_appearance()
-        self.move(config.x,config.y)
-        self.reload()
-        apply_click_through(self)
-
-    def apply_appearance(self):
-        self.config.normalize_appearance()
-        self.setFixedWidth(self.config.overlay_width)
-        self.setMinimumHeight(self.config.overlay_min_height)
-        self.setWindowOpacity(self.config.opacity)
-
-    def paintEvent(self, event):
-        """Paint one continuous, colored text-box background."""
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        background = QColor(self.config.background)
-        background.setAlphaF(self.config.background_opacity)
-        accent_hex = THEMES.get(self.config.theme, THEMES["奶油纸"])[2]
-        accent = QColor(accent_hex)
-        accent.setAlphaF(max(0.35, self.config.background_opacity))
-        painter.setBrush(background)
-        painter.setPen(QPen(accent, 2))
-        painter.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 14, 14)
-    def active_memos(self):
-        return [memo for memo in self.store.ordered() if not memo.resolved]
-
-    def reload(self):
-        self.setUpdatesEnabled(False)
-        self.apply_appearance()
-        while self.layout.count():
-            item = self.layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        fg=rgba(self.config.foreground, self.config.foreground_opacity)
-        memos = self.active_memos()
-        current=None
-        margins = self.layout.contentsMargins()
-        row_width = (
-            self.config.overlay_width - margins.left() - margins.right()
-        )
-        for memo in memos:
-            if memo.project != current:
-                current = memo.project
-                title = QLabel(current.upper())
-                title.setFont(QFont("Segoe UI", 14, QFont.Bold))
-                title.setContentsMargins(0, 6, 0, 1)
-                title.setMinimumHeight(title.fontMetrics().lineSpacing() + 7)
-                title.setStyleSheet(
-                    f"color:{fg}; letter-spacing: 1px;"
-                    "background: transparent; border: none;"
-                )
-                self.layout.addWidget(title)
-            row = MemoRow(
-                memo,
-                fg,
-                self,
-                spacing=self.config.memo_spacing,
-            )
-            row.set_available_width(row_width)
-            self.layout.addWidget(row)
-        self.layout.activate()
-        natural_height = self.layout.sizeHint().height()
-        self.resize(
-            self.config.overlay_width,
-            max(self.config.overlay_min_height, natural_height),
-        )
-        self.setUpdatesEnabled(True)
-        self.update()
-        self.setVisible(self.config.visible and bool(memos))
-
 class MemoApplication:
-    def __init__(self, root: Path):
-        self.qt=QApplication(sys.argv)
+    def __init__(self, root: Path, *, smoke_test=False):
+        self.qt = QApplication(sys.argv)
+        self.qt.setApplicationName(PRODUCT_NAME)
         self.qt.setQuitOnLastWindowClosed(False)
-        self.qt.setStyleSheet("""
-            QDialog {
-                background: #F8FAFC;
-                color: #172033;
-                font-family: "Segoe UI";
-                font-size: 13px;
-            }
-            QLabel { color: #243447; }
-            QLabel#dialogTitle {
-                color: #172033;
-                font-size: 23px;
-                font-weight: 700;
-                padding: 4px 0 2px 0;
-            }
-            QLabel#mutedText {
-                color: #64748B;
-                padding: 0 0 12px 0;
-            }
-            QLabel#statusChip {
-                color: #1E40AF;
-                background: #DBEAFE;
-                border-radius: 9px;
-                padding: 5px 10px;
-                font-weight: 600;
-            }
-            QLineEdit, QTextEdit, QComboBox, QListWidget {
-                color: #172033;
-                background: #FFFFFF;
-                border: 1px solid #CBD5E1;
-                border-radius: 9px;
-                padding: 8px 10px;
-                selection-background-color: #BFDBFE;
-            }
-            QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QListWidget:focus {
-                border: 2px solid #3B82F6;
-            }
-            QListWidget::item {
-                border-bottom: 1px solid #E2E8F0;
-                padding: 10px 8px;
-                margin: 1px 0;
-            }
-            QListWidget::item:selected {
-                color: #1E3A8A;
-                background: #DBEAFE;
-                border-radius: 7px;
-            }
-            QPushButton {
-                color: #FFFFFF;
-                background: #2563EB;
-                border: none;
-                border-radius: 9px;
-                padding: 9px 15px;
-                font-weight: 600;
-            }
-            QPushButton:hover { background: #1D4ED8; }
-            QPushButton:pressed { background: #1E40AF; }
-            QPushButton#secondaryButton {
-                color: #1E3A8A;
-                background: #DBEAFE;
-            }
-            QPushButton#secondaryButton:hover { background: #BFDBFE; }
-            QPushButton#dangerButton { background: #DC2626; }
-            QPushButton#dangerButton:hover { background: #B91C1C; }
-            QSlider::groove:horizontal {
-                height: 6px;
-                background: #CBD5E1;
-                border-radius: 3px;
-            }
-            QSlider::handle:horizontal {
-                width: 16px;
-                margin: -5px 0;
-                background: #2563EB;
-                border-radius: 8px;
-            }
-            QDialogButtonBox QPushButton { min-width: 92px; }
-        """)
+        install_style(self.qt)
         self.root = root
         self.store = MemoStore(root)
         self.weekly_store = WeeklyStore(root)
         self.project_service = ProjectService(self.store, self.weekly_store)
-        self.config = self.store.load_config()
-        self.overlay = Overlay(self.store, self.config)
+        try:
+            self.config = self.store.load_config()
+            self.overlay = Overlay(self.store, self.config)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(
+                None,
+                PRODUCT_NAME,
+                f"无法读取配置或待办，原文件未改动。请检查程序目录内的 config.json 和 data/memos.json。\n{error}",
+            )
+            raise SystemExit(1) from error
+
+        self._last_error = None
         self.refresh_gate = RefreshGate(
-            lambda: (
-                (self.store.memos_path.stat().st_mtime_ns, self.store.memos_path.stat().st_size)
-                if self.store.memos_path.exists()
-                else None
-            ),
+            self._revision,
             self.overlay.reload,
         )
         self.commands = CommandBridge()
-        self.commands.add.connect(self.add)
-        self.commands.weekly_add.connect(self.report_errors(self.add_weekly))
-        self.commands.manage.connect(self.manage)
-        self.commands.toggle.connect(self.toggle)
-        self.commands.move.connect(self.move)
-        self.commands.opacity.connect(self.set_opacity)
-        self.tray = QSystemTrayIcon(standard_tray_icon(self.qt.style()))
+        for signal, fn in (
+            (self.commands.add, self.add),
+            (self.commands.weekly_add, self.add_weekly),
+            (self.commands.manage, self.manage),
+            (self.commands.toggle, self.toggle),
+            (self.commands.move, self.move),
+            (self.commands.opacity, self.set_opacity),
+        ):
+            signal.connect(self.guarded(fn), Qt.QueuedConnection)
+        self.tray = QSystemTrayIcon(icon("app"))
+        self.tray.setToolTip("StickyTodo  ·  单击管理待办")
         self.menu = QMenu()
         for text, fn in [
-            ("添加条目", self.add),
-            ("新增周报内容", self.add_weekly),
+            ("新建待办", self.add),
+            ("待办管理", self.manage),
             ("项目管理", self.projects),
-            ("管理条目", self.manage),
+            (None, None),
+            ("新增周报内容", self.add_weekly),
             ("周报管理", self.manage_weekly),
+            (None, None),
             ("外观设置", self.settings),
             ("快捷键管理", self.hotkeys),
-            ("显示/隐藏", self.toggle),
+            ("显示 / 隐藏", self.toggle),
+            ("找回便签", self.recover),
+            ("移至下一显示器", self.next_screen),
         ]:
+            if not text:
+                self.menu.addSeparator()
+                continue
+            if fn == self.next_screen and len(self.qt.screens()) < 2:
+                continue
             action = QAction(text, self.menu)
-            action.triggered.connect(self.report_errors(fn))
+            if fn == self.hotkeys:
+                self.hotkey_action = action
+            action.triggered.connect(
+                lambda _checked=False, operation=fn: self.guarded(operation)()
+            )
             self.menu.addAction(action)
-        self.startup_action=QAction("开机自启",self.menu); self.startup_action.setCheckable(True); self.startup_action.setChecked(self.config.startup); self.startup_action.triggered.connect(self.toggle_startup); self.menu.addAction(self.startup_action)
-        action=QAction("退出",self.menu); action.triggered.connect(self.quit); self.menu.addAction(action)
-        self.tray.setContextMenu(self.menu); self.tray.show(); self.timer=QTimer(); self.timer.timeout.connect(self.refresh_if_changed); self.timer.start(1500)
+        self.startup_action = QAction("开机自启", self.menu)
+        self.startup_action.setCheckable(True)
+        self.startup_action.setChecked(startup_enabled(Path(sys.argv[0])))
+        self.startup_action.triggered.connect(self.toggle_startup)
+        self.digest_action = QAction("每日到期提醒", self.menu)
+        self.digest_action.setCheckable(True)
+        self.digest_action.setChecked(self.config.daily_digest)
+        self.digest_action.triggered.connect(self.toggle_digest)
+        self.menu.addAction(self.digest_action)
+        self.menu.addAction(self.startup_action)
+        self.menu.addSeparator()
+        self.menu.addAction("退出", self.quit)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self._tray_click)
+        self.hotkey_errors = {}
+        if smoke_test:
+            return
+        self.tray.show()
+        self.qt.screenRemoved.connect(self.report_errors(self.overlay.reload))
+        self.qt.screenAdded.connect(self.report_errors(self.overlay.reload))
+        for screen in self.qt.screens():
+            screen.availableGeometryChanged.connect(
+                self.report_errors(self.overlay.reload)
+            )
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.refresh_if_changed)
+        self.timer.start(1500)
+        self.digest_timer = QTimer()
+        self.digest_timer.timeout.connect(self.report_errors(self.notify_due))
+        self.digest_timer.start(60000)
+        QTimer.singleShot(2500, self.report_errors(self.notify_due))
         try:
             self.register_hotkeys()
-        except Exception as e: self.tray.showMessage(PRODUCT_NAME,f'快捷键不可用：{e}')
+        except Exception as e:
+            self.tray.showMessage(PRODUCT_NAME, f"快捷键不可用：{e}")
+        if not self.store.config_path.exists() and not self.overlay.isVisible():
+            QTimer.singleShot(0, self.report_errors(self.manage))
+
+    def toggle_digest(self, checked):
+        self.config.daily_digest = checked
+        try:
+            self._save_config()
+        except (OSError, ValueError) as error:
+            self.config.daily_digest = not checked
+            self.digest_action.setChecked(not checked)
+            self.tray.showMessage(PRODUCT_NAME, str(error))
+            return
+        self.report_errors(self.notify_due)()
+
+    def notify_due(self):
+        today = date.today().isoformat()
+        if (
+            not self.config.daily_digest
+            or self.config.digest_sent == today
+            or self.qt.activeModalWidget() is not None
+            or not self.tray.supportsMessages()
+        ):
+            return
+        count = sum(
+            bool(m.due_date and m.due_date <= today)
+            for m in self.overlay.active_memos()
+        )
+        if count:
+            self.config.digest_sent = today
+            self._save_config()
+            self.tray.showMessage(
+                PRODUCT_NAME, f"有 {count} 项待办今天到期或已逾期。打开「今天」查看。"
+            )
+
+    def _revision(self):
+        try:
+            stat = self.store.memos_path.stat()
+            return stat.st_mtime_ns, stat.st_size, date.today()
+        except FileNotFoundError:
+            return None
+
+    def _tray_click(self, reason):
+        if reason == QSystemTrayIcon.Trigger:
+            self.guarded(self.manage)()
+
+    def guarded(self, fn):
+        def run(*args):
+            modal = self.qt.activeModalWidget()
+            if modal is not None:
+                modal.raise_()
+                modal.activateWindow()
+                return
+            return self.report_errors(lambda: fn(*args))()
+
+        return run
+
+    def next_screen(self):
+        screens = self.qt.screens()
+        current = self.qt.screenAt(self.overlay.pos()) or self.qt.primaryScreen()
+        target = screens[(screens.index(current) + 1) % len(screens)]
+        area = target.availableGeometry()
+        self.config.x, self.config.y = area.left() + 36, area.top() + 48
+        self.refresh()
+        self._save_config()
+
+    def recover(self):
+        area = self.qt.primaryScreen().availableGeometry()
+        self.config.x, self.config.y = area.left() + 36, area.top() + 48
+        self.config.visible = True
+        self.refresh()
+        self._save_config()
+        if not self.overlay.isVisible():
+            self.manage()
+
     def refresh(self):
+        revision = self._revision()
         self.overlay.reload()
-        self.refresh_gate.sync()
+        self.refresh_gate.last_revision = revision
+
     def _save_config(self):
+        if isinstance(self.store, MemoStore):
+            return self.store.save_preferences(self.config)
         latest = self.store.load_config()
         self.config.projects = list(latest.projects or [])
         self.store.save_config(self.config)
-    def refresh_if_changed(self): self.refresh_gate.poll()
-    def move(self,x,y): self.config.x+=x; self.config.y+=y; self.overlay.move(self.config.x,self.config.y); self._save_config()
+
+    def refresh_if_changed(self):
+        try:
+            self.refresh_gate.poll()
+            self._last_error = None
+        except (OSError, ValueError) as error:
+            if self._last_error != str(error):
+                self._last_error = str(error)
+                self.tray.showMessage(
+                    PRODUCT_NAME, "待办暂时无法读取，已保留原画面。" + str(error)
+                )
+
+    def move(self, x, y):
+        previous = self.config.x, self.config.y
+        self.config.x = self.overlay.x() + x
+        self.config.y = self.overlay.y() + y
+        self.overlay.position()
+        self.config.x, self.config.y = self.overlay.x(), self.overlay.y()
+        try:
+            self._save_config()
+        except Exception:
+            self.config.x, self.config.y = previous
+            self.overlay.position()
+            raise
+
     def add(self):
-        dialog=AddDialog(self.project_service.projects())
-        if self._exec_foreground(dialog):
-            project, text = dialog.project.currentText(), dialog.text.text()
-            if project.strip() and text.strip(): self.project_service.add_project(project); self.store.add(project,text,dialog.priority.currentData()); self.refresh()
-    def manage(self): ManageDialog(self.store,self.refresh).exec()
-    def projects(self): ProjectDialog(self.project_service,self.refresh).exec()
+        dialog = AddDialog(self.project_service.projects())
+        while self._exec_foreground(dialog):
+            try:
+                self.store.add(
+                    dialog.project.currentText(),
+                    dialog.text.text(),
+                    dialog.priority.currentData(),
+                    **dialog.schedule.values(),
+                )
+            except Exception as error:
+                QMessageBox.critical(dialog, "添加失败", str(error))
+                continue
+            self.refresh()
+            break
+
+    def manage(self):
+        self._exec_foreground(
+            ManageDialog(
+                self.store,
+                self.refresh,
+                projects=self.project_service.projects,
+                weekly=self.weekly_store,
+            )
+        )
+
+    def projects(self):
+        self._exec_foreground(ProjectDialog(self.project_service, self.refresh))
+
     def _exec_foreground(self, dialog):
         QTimer.singleShot(0, dialog.raise_)
         QTimer.singleShot(0, dialog.activateWindow)
-        return dialog.exec()
+        return self._run_dialog(dialog)
+
+    def _run_dialog(self, dialog):
+        registry = getattr(self, "hotkey_registry", None)
+        if not isinstance(registry, NativeHotkeys) or isinstance(dialog, HotkeyDialog):
+            return dialog.exec()
+        # Release shortcuts while editing so Ctrl+Arrow still navigates words.
+        registry.suspend()
+        try:
+            return dialog.exec()
+        finally:
+            self.register_hotkeys()
+
     def add_weekly(self):
         dialog = WeeklyAddDialog(self.project_service.projects())
         if self._exec_foreground(dialog):
             project, text, week = dialog.values()
             self.project_service.add_project(project)
             self.weekly_store.add(project, text, week)
+
     def manage_weekly(self):
-        dialog = WeeklyManagerDialog(
-            self.weekly_store, self.project_service.projects
-        )
+        dialog = WeeklyManagerDialog(self.weekly_store, self.project_service.projects)
         self._exec_foreground(dialog)
+
     def toggle(self):
         previous = self.config.visible
         self.config.visible = not previous
@@ -431,16 +367,23 @@ class MemoApplication:
             self.overlay.reload()
             raise
         self.overlay.reload()
+
     def settings(self):
         snapshot = replace(self.config)
         dialog = SettingsDialog(self.config)
         dialog.preview_changed.connect(self._apply_appearance_values)
-        if dialog.exec():
+        if self._run_dialog(dialog):
             self._apply_appearance_values(dialog.values())
-            self._save_config()
+            try:
+                self._save_config()
+            except Exception:
+                copy_config_values(self.config, snapshot)
+                self.refresh()
+                raise
         else:
             copy_config_values(self.config, snapshot)
             self.refresh()
+
     def _apply_appearance_values(self, values):
         appearance_fields = (
             "theme",
@@ -457,18 +400,30 @@ class MemoApplication:
             setattr(self.config, name, values[name])
         self.config.normalize_appearance()
         self.refresh()
+
     def set_opacity(self, delta):
-        self.config.opacity=max(0.2,min(1.0,round(self.config.opacity+delta,2))); self.overlay.setWindowOpacity(self.config.opacity); self._save_config()
+        old = self.config.opacity
+        self.config.opacity = max(0.2, min(1.0, round(old + delta, 2)))
+        try:
+            self._save_config()
+        except Exception:
+            self.config.opacity = old
+            raise
+        self.overlay.setWindowOpacity(self.config.opacity)
+
     def register_hotkeys(self, overrides=None):
         if not hasattr(self, "hotkey_registry"):
-            import keyboard
-            self.hotkey_registry = HotkeyRegistry(keyboard)
+            if sys.platform == "win32":
+                self.hotkey_registry = NativeHotkeys()
+            else:
+                import keyboard
+
+                self.hotkey_registry = HotkeyRegistry(keyboard)
+            self.qt.aboutToQuit.connect(self.hotkey_registry.suspend)
         configured = overrides if overrides is not None else (self.config.hotkeys or {})
-        keys = merge_hotkeys(configured)
+        merged = merge_hotkeys(configured)
+        keys = {name: merged[name] for name in HOTKEY_LABELS}
         errors = validate_hotkeys(keys)
-        if errors:
-            names = "、".join(HOTKEY_LABELS[name] for name in errors)
-            raise ValueError(f"快捷键设置存在冲突：{names}")
         actions = {
             "add": self.commands.add.emit,
             "weekly_add": self.commands.weekly_add.emit,
@@ -478,40 +433,60 @@ class MemoApplication:
             "down": lambda: self.commands.move.emit(0, 16),
             "left": lambda: self.commands.move.emit(-16, 0),
             "right": lambda: self.commands.move.emit(16, 0),
-            "opacity_up": lambda: self.commands.opacity.emit(.05),
-            "opacity_down": lambda: self.commands.opacity.emit(-.05),
+            "opacity_up": lambda: self.commands.opacity.emit(0.05),
+            "opacity_down": lambda: self.commands.opacity.emit(-0.05),
         }
         shortcuts = {
             keys[name]: callback
             for name, callback in actions.items()
-            if keys[name]
+            if keys[name] and name not in errors
         }
-        labels = {
-            keys[name]: HOTKEY_LABELS[name]
-            for name in actions
-            if keys[name]
-        }
-        self.hotkey_registry.replace(shortcuts, labels)
+        if isinstance(self.hotkey_registry, NativeHotkeys):
+            repeat = {
+                keys[k]
+                for k in ("up", "down", "left", "right", "opacity_up", "opacity_down")
+            }
+            failures = self.hotkey_registry.replace(shortcuts, repeat=repeat)
+        else:
+            labels = {keys[name]: HOTKEY_LABELS[name] for name in actions if keys[name]}
+            failures = self.hotkey_registry.replace(shortcuts, labels) or {}
+        errors.update(
+            {name: failures[key] for name, key in keys.items() if key in failures}
+        )
+        if errors and errors != getattr(self, "hotkey_errors", {}):
+            names = "、".join(HOTKEY_LABELS[name] for name in errors)
+            self.tray.showMessage(
+                PRODUCT_NAME, f"{names} 无法启用，请打开「快捷键管理」查看。"
+            )
+        self.hotkey_errors = errors
+        self.hotkey_action.setText(
+            "快捷键管理" + (f"（{len(errors)} 项不可用）" if errors else "")
+        )
+        return errors
+
     def hotkeys(self):
         previous = dict(self.config.hotkeys or {})
         dialog = HotkeyDialog(previous)
+        if not hasattr(self, "hotkey_registry"):
+            self.register_hotkeys()
         self.hotkey_registry.suspend()
-        if not self._exec_foreground(dialog):
-            self.register_hotkeys(previous)
-            return
-        values = dialog.values()
-        errors = validate_hotkeys(values)
-        if errors:
-            self.register_hotkeys(previous)
-            raise ValueError("快捷键设置存在冲突")
         try:
-            self.register_hotkeys(values)
+            if isinstance(self.hotkey_registry, NativeHotkeys):
+                dialog.check_registration = self.hotkey_registry.probe
+            dialog.show_errors(getattr(self, "hotkey_errors", {}))
+            if not self._exec_foreground(dialog):
+                self.register_hotkeys(previous)
+                return
+            values = dialog.values()
+            if validate_hotkeys(values) or self.register_hotkeys(values):
+                raise ValueError("快捷键注册失败，已恢复之前的设置")
             self.config.hotkeys = values
             self._save_config()
         except Exception:
             self.config.hotkeys = previous
             self.register_hotkeys(previous)
             raise
+
     def report_errors(self, operation):
         def wrapped(*_args):
             try:
@@ -519,7 +494,23 @@ class MemoApplication:
             except Exception as error:
                 self.tray.showMessage(PRODUCT_NAME, str(error))
                 return None
+
         return wrapped
-    def toggle_startup(self, checked=False): self.config.startup=checked; set_startup(checked,Path(sys.argv[0])); self._save_config(); self.startup_action.setChecked(checked)
-    def quit(self): self.qt.quit()
-    def run(self): return self.qt.exec()
+
+    def toggle_startup(self, checked=False):
+        executable = Path(sys.argv[0])
+        try:
+            set_startup(checked, executable)
+            self.config.startup = checked
+            self._save_config()
+        except (OSError, ValueError) as error:
+            self.tray.showMessage(PRODUCT_NAME, str(error))
+        finally:
+            self.config.startup = startup_enabled(executable)
+            self.startup_action.setChecked(self.config.startup)
+
+    def quit(self):
+        self.qt.quit()
+
+    def run(self):
+        return self.qt.exec()

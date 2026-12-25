@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from collections import Counter
 from collections.abc import Mapping
 
@@ -7,6 +8,39 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QPushButton
 
+
+WINDOWS_KEYS = {
+    **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+    **{f"f{i}": 0x6F + i for i in range(1, 25)},
+    "backspace": 8,
+    "tab": 9,
+    "enter": 13,
+    "pause": 19,
+    "escape": 27,
+    "space": 32,
+    "page up": 33,
+    "page down": 34,
+    "end": 35,
+    "home": 36,
+    "left": 37,
+    "up": 38,
+    "right": 39,
+    "down": 40,
+    "insert": 45,
+    "delete": 46,
+    ";": 0xBA,
+    "=": 0xBB,
+    ",": 0xBC,
+    "-": 0xBD,
+    ".": 0xBE,
+    "/": 0xBF,
+    "`": 0xC0,
+    "[": 0xDB,
+    "\\": 0xDC,
+    "]": 0xDD,
+    "'": 0xDE,
+}
+VK_NAMES = {v: k for k, v in WINDOWS_KEYS.items()}
 
 DEFAULT_HOTKEYS = {
     "add": "ctrl+alt+n",
@@ -24,8 +58,7 @@ DEFAULT_HOTKEYS = {
 
 def merge_hotkeys(configured: Mapping[str, str] | None) -> dict[str, str]:
     configured = {
-        name: normalize_shortcut(value)
-        for name, value in (configured or {}).items()
+        name: normalize_shortcut(value) for name, value in (configured or {}).items()
     }
     merged = {**DEFAULT_HOTKEYS, **configured}
     weekly_default = DEFAULT_HOTKEYS["weekly_add"]
@@ -37,16 +70,17 @@ def merge_hotkeys(configured: Mapping[str, str] | None) -> dict[str, str]:
         merged["weekly_add"] = ""
     return merged
 
+
 HOTKEY_LABELS = {
-    "add": "新增备忘",
-    "manage": "备忘管理",
+    "add": "新建待办",
+    "manage": "待办管理",
     "toggle": "显示/隐藏",
     "up": "向上移动",
     "down": "向下移动",
     "left": "向左移动",
     "right": "向右移动",
-    "opacity_up": "提高透明度",
-    "opacity_down": "降低透明度",
+    "opacity_up": "更不透明",
+    "opacity_down": "更透明",
     "weekly_add": "新增周报内容",
 }
 
@@ -56,14 +90,18 @@ KEY_ALIASES = {
     "pgdown": "page down",
     "esc": "escape",
     "del": "delete",
+    "ins": "insert",
+    "return": "enter",
 }
 
 
 def normalize_shortcut(shortcut: str) -> str:
+    modifiers = ("ctrl", "alt", "shift", "windows")
+    aliases = {**KEY_ALIASES, "control": "ctrl", "win": "windows", "pgdn": "page down"}
+    parts = [p.strip().casefold() for p in shortcut.split("+") if p.strip()]
+    keys = [aliases.get(p, p) for p in parts]
     return "+".join(
-        part.strip().casefold()
-        for part in shortcut.split("+")
-        if part.strip()
+        [m for m in modifiers if m in keys] + [k for k in keys if k not in modifiers]
     )
 
 
@@ -81,6 +119,9 @@ def shortcut_from_event(event) -> str | None:
         if modifiers & flag:
             parts.append(name)
     key = QKeySequence(event.key()).toString(QKeySequence.PortableText).casefold()
+    if sys.platform == "win32" and event.nativeVirtualKey():
+        # Qt may report '!' or '~' instead of the physical 1 or grave key.
+        key = VK_NAMES.get(event.nativeVirtualKey(), key)
     key = KEY_ALIASES.get(key, key)
     return "+".join([*parts, key]) if key else None
 
@@ -111,6 +152,12 @@ def validate_hotkeys(values: Mapping[str, str]) -> dict[str, str]:
             modifier in parts for modifier in ("ctrl", "alt", "shift", "windows")
         ):
             errors[name] = "全局快捷键必须包含 Ctrl、Alt、Shift 或 Win"
+        elif (
+            value
+            and len([p for p in parts if p not in ("ctrl", "alt", "shift", "windows")])
+            != 1
+        ):
+            errors[name] = "请按修饰键和一个普通键"
         elif value and counts[value] > 1:
             errors[name] = "该快捷键与其他功能重复"
     return errors
@@ -169,7 +216,5 @@ class HotkeyCaptureButton(QPushButton):
 
     def _refresh_text(self) -> None:
         self.setText(
-            display_shortcut(self._shortcut)
-            if self._shortcut
-            else "未设置 · 点击录入"
+            display_shortcut(self._shortcut) if self._shortcut else "未设置 · 点击录入"
         )

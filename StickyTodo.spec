@@ -1,10 +1,29 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
+import sys
+from pathlib import Path
+
+
+def runtime_ssl():
+    """Keep Qt's build-time TLS probe and the frozen app on the same DLL pair."""
+    if sys.platform != "win32":
+        return []
+    base = Path(sys.base_prefix)
+    suffix = "-x64" if sys.maxsize > 2**32 else ""
+    for folder in (base / "DLLs", base / "Library" / "bin", base):
+        for version in ("3", "1_1"):
+            pair = [folder / f"lib{name}-{version}{suffix}.dll" for name in ("ssl", "crypto")]
+            if all(path.is_file() for path in pair):
+                # PyInstaller launches isolated Python children for Qt plugins.
+                os.environ["PATH"] = os.pathsep.join((str(folder), os.environ.get("PATH", "")))
+                return [(str(path), ".") for path in pair]
+    raise SystemExit("No matching OpenSSL DLL pair found in the build Python environment.")
 
 
 a = Analysis(
     ['main.py'],
     pathex=['src'],
-    binaries=[],
+    binaries=runtime_ssl(),
     datas=[],
     hiddenimports=[],
     hookspath=[],
@@ -22,6 +41,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='StickyTodo',
+    icon='docs/images/StickyTodo.ico',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

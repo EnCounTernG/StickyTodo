@@ -12,3 +12,11 @@ config.json
 *.spec.bak
 .superpowers/
 .worktrees/
+data/weekly_reports.json
+data/*.bak
+data/*.lock
+data/.*.tmp
+config*.bak
+.config-*.tmp
+.stickytodo.lock
+.ruff_cache/
